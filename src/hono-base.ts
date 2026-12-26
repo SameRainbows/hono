@@ -4,7 +4,7 @@
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { compose, toError } from './compose'
+import { compose, dispatchCompose, toError } from './compose'
 import { Context } from './context'
 import type { ExecutionContext } from './context'
 import type { Router } from './router'
@@ -387,22 +387,24 @@ class Hono<
         : (res ?? this.#notFoundHandler(c))
     }
 
-    const composed = compose(matchResult[0], this.errorHandler, this.#notFoundHandler)
-
-    return (async () => {
-      try {
-        const context = await composed(c)
-        if (!context.finalized) {
-          throw new Error(
-            'Context is not finalized. Did you forget to return a Response object or `await next()`?'
+    return dispatchCompose(
+      matchResult[0],
+      c,
+      this.errorHandler,
+      this.#notFoundHandler,
+      undefined,
+      () => {
+        if (!c.finalized) {
+          return this.#handleError(
+            new Error(
+              'Context is not finalized. Did you forget to return a Response object or `await next()`?'
+            ),
+            c
           )
         }
-
-        return context.res
-      } catch (err) {
-        return this.#handleError(err, c)
+        return c.res
       }
-    })()
+    )
   }
 
   /**

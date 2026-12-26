@@ -822,4 +822,71 @@ describe('Compose', function () {
     expect(ctx.get('middleware')).toEqual(1)
     expect(ctx.get('next')).toEqual(1)
   })
+
+  it('should sync routeIndex when c.req is first accessed in a downstream handler', async () => {
+    let downstreamIndex: number | undefined
+    let restoredIndex: number | undefined
+
+    const middleware = [
+      buildMiddlewareTuple(async (ctx: Context, next: Next) => {
+        await next()
+        restoredIndex = ctx.req.routeIndex
+      }),
+      buildMiddlewareTuple((ctx: Context) => {
+        downstreamIndex = ctx.req.routeIndex
+        return ctx.text('ok')
+      }),
+    ]
+
+    await compose(middleware)(new Context(new Request('http://localhost/')))
+    expect(downstreamIndex).toBe(1)
+    expect(restoredIndex).toBe(0)
+  })
+
+  it('should restore routeIndex when downstream rejects without onError', async () => {
+    let afterIndex: number | undefined
+    const middleware = [
+      buildMiddlewareTuple(async (ctx: Context, next: Next) => {
+        try {
+          await next()
+        } catch {
+          afterIndex = ctx.req.routeIndex
+        }
+      }),
+      buildMiddlewareTuple(async () => {
+        throw new ExpectedError()
+      }),
+    ]
+
+    await compose(middleware)(new Context(new Request('http://localhost/')))
+    expect(afterIndex).toBe(0)
+  })
+
+  it('should restore routeIndex when onError throws or rejects', async () => {
+    for (const onError of [
+      () => {
+        throw new ExpectedError('sync onError')
+      },
+      async () => {
+        throw new ExpectedError('async onError')
+      },
+    ]) {
+      let afterIndex: number | undefined
+      const middleware = [
+        buildMiddlewareTuple(async (ctx: Context, next: Next) => {
+          try {
+            await next()
+          } catch {
+            afterIndex = ctx.req.routeIndex
+          }
+        }),
+        buildMiddlewareTuple(() => {
+          throw new Error('handler')
+        }),
+      ]
+
+      await compose(middleware, onError)(new Context(new Request('http://localhost/')))
+      expect(afterIndex).toBe(0)
+    }
+  })
 })

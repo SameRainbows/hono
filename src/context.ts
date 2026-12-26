@@ -1,4 +1,5 @@
 import { HonoRequest } from './request'
+import { ROUTE_INDEX } from './request/constants'
 import type { Result } from './router'
 import type {
   Env,
@@ -344,6 +345,7 @@ export class Context<
 > {
   #rawRequest: Request
   #req: HonoRequest<P, I['out']> | undefined
+  #routeIndex: number = 0
   /**
    * The error handler of the app that handles the current route.
    * A handler called without the app, such as one made by `composeHandlers()`, uses it.
@@ -413,11 +415,28 @@ export class Context<
     }
   }
 
+  /** @internal */
+  get [ROUTE_INDEX](): number {
+    return this.#req ? this.#req.routeIndex : this.#routeIndex
+  }
+
+  /** @internal */
+  set [ROUTE_INDEX](index: number) {
+    if (this.#req) {
+      this.#req.routeIndex = index
+    } else {
+      this.#routeIndex = index
+    }
+  }
+
   /**
    * `.req` is the instance of {@link HonoRequest}.
    */
   get req(): HonoRequest<P, I['out']> {
-    this.#req ??= new HonoRequest(this.#rawRequest, this.#path, this.#matchResult)
+    if (!this.#req) {
+      this.#req = new HonoRequest(this.#rawRequest, this.#path, this.#matchResult)
+      this.#req.routeIndex = this.#routeIndex
+    }
     return this.#req
   }
 

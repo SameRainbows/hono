@@ -1,8 +1,105 @@
 import type { Context } from './context'
+import { ROUTE_INDEX } from './request/constants'
 import type { Env, ErrorHandler, Next, NotFoundHandler } from './types'
 
 export const toError = (err: unknown): Error =>
   err instanceof Error ? err : new Error(typeof err === 'string' ? err : undefined, { cause: err })
+
+const RESOLVED: Promise<void> = Promise.resolve()
+
+/**
+ * Dispatch a middleware stack directly on a context without allocating a composed wrapper.
+ *
+ * @internal
+ */
+export const dispatchCompose = <E extends Env = Env, R = void>(
+  middleware: [[Function, unknown], unknown][] | [[Function]][],
+  context: Context,
+  onError?: ErrorHandler<E>,
+  onNotFound?: NotFoundHandler<E>,
+  next?: Next,
+  onComplete?: () => R
+): R | Promise<Awaited<R>> => {
+  let index = -1
+  return dispatch(0, onComplete) as R | Promise<Awaited<R>>
+
+  function done<T>(res: unknown, isError: boolean, prev: number, after?: () => T): T | void {
+    if (res && (context.finalized === false || isError)) {
+      context.res = res as Response
+    }
+    context[ROUTE_INDEX] = prev
+    return after?.()
+  }
+
+  function settle<T>(
+    res: unknown,
+    isError: boolean,
+    prev: number,
+    after?: () => T,
+    onReject?: (err: unknown) => T | Promise<Awaited<T>> | void
+  ): T | Promise<Awaited<T>> | void {
+    return res instanceof Promise
+      ? (res.then(
+          (resolved) => done(resolved, isError, prev, after),
+          onReject ??
+            ((e) => {
+              context[ROUTE_INDEX] = prev
+              throw e
+            })
+        ) as Promise<Awaited<T>>)
+      : done(res, isError, prev, after)
+  }
+
+  function handleError<T>(
+    err: unknown,
+    prev: number,
+    after?: () => T
+  ): T | Promise<Awaited<T>> | void {
+    if (!onError) {
+      context[ROUTE_INDEX] = prev
+      return Promise.reject(err)
+    }
+    const error = toError(err)
+    context.error = error
+    try {
+      return settle(onError(error, context), true, prev, after)
+    } catch (e) {
+      context[ROUTE_INDEX] = prev
+      return Promise.reject(e)
+    }
+  }
+
+  function dispatch<T>(i: number, after?: () => T): T | Promise<Awaited<T>> | void {
+    if (i <= index) {
+      return Promise.reject(new Error('next() called multiple times'))
+    }
+    index = i
+
+    const prev = context[ROUTE_INDEX]
+    let handler: Function | undefined
+
+    if (middleware[i]) {
+      handler = middleware[i][0][0]
+      context[ROUTE_INDEX] = i
+    } else {
+      handler = (i === middleware.length && next) || undefined
+    }
+
+    try {
+      const res = handler
+        ? handler(context, () => {
+            const r = dispatch(i + 1)
+            return r instanceof Promise ? r : RESOLVED
+          })
+        : context.finalized === false && onNotFound
+          ? onNotFound(context)
+          : undefined
+      return settle(res, false, prev, after, (err) => handleError(err, prev, after))
+    } catch (err) {
+      return handleError(err, prev, after)
+    }
+  }
+}
 
 /**
  * Compose middleware functions into a single function based on `koa-compose` package.
@@ -21,60 +118,7 @@ export const compose = <E extends Env = Env>(
   onNotFound?: NotFoundHandler<E>
 ): ((context: Context, next?: Next) => Promise<Context>) => {
   return (context, next) => {
-    let index = -1
-
-    return dispatch(0)
-
-    /**
-     * Dispatch the middleware functions.
-     *
-     * @param {number} i - The current index in the middleware array.
-     *
-     * @returns {Promise<Context>} - A promise that resolves to the context.
-     */
-    async function dispatch(i: number): Promise<Context> {
-      if (i <= index) {
-        throw new Error('next() called multiple times')
-      }
-      index = i
-
-      let res
-      let isError = false
-      let handler
-
-      if (middleware[i]) {
-        handler = middleware[i][0][0]
-        context.req.routeIndex = i
-      } else {
-        handler = (i === middleware.length && next) || undefined
-      }
-
-      if (handler) {
-        try {
-          res = await handler(context, () => {
-            const routeIndex = context.req.routeIndex
-            return dispatch(i + 1).finally(() => (context.req.routeIndex = routeIndex))
-          })
-        } catch (err) {
-          if (onError) {
-            const error = toError(err)
-            context.error = error
-            res = await onError(error, context)
-            isError = true
-          } else {
-            throw err
-          }
-        }
-      } else {
-        if (context.finalized === false && onNotFound) {
-          res = await onNotFound(context)
-        }
-      }
-
-      if (res && (context.finalized === false || isError)) {
-        context.res = res
-      }
-      return context
-    }
+    const res = dispatchCompose(middleware, context, onError, onNotFound, next, () => context)
+    return res instanceof Promise ? res : Promise.resolve(res)
   }
 }
